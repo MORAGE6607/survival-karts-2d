@@ -1,16 +1,17 @@
 const canvas = document.getElementById("game-canvas");
 const ctx = canvas.getContext("2d");
+const arenaWrap = document.getElementById("arena-wrap");
 
 const scoreboardEl = document.getElementById("scoreboard");
+const endlessToggle = document.getElementById("endless-toggle");
 const overlayEl = document.getElementById("overlay");
 const overlayTitleEl = document.getElementById("overlay-title");
 const overlayTextEl = document.getElementById("overlay-text");
 const restartBtn = document.getElementById("restart-btn");
 
-// Bigger map + slower, easier-to-read movement
 const RADIUS = 16;
-const HEX_SIZE = 28;
-const STEP_INTERVAL = 0.26;
+const HEX_SIZE = 34;
+const STEP_INTERVAL = 0.22;
 
 const HEX_DIRS = [
   { q: 1, r: 0, angle: 0 },
@@ -51,6 +52,8 @@ function buildBoard() {
 const BOARD = buildBoard();
 const BOARD_KEYS = new Set(BOARD.map((c) => c.key));
 
+let viewW = 1280;
+let viewH = 720;
 let ownerMap = new Map();
 let trailMap = new Map();
 let players = [];
@@ -60,6 +63,17 @@ let lastTime = 0;
 let desiredDirIndex = 0;
 let camX = 0;
 let camY = 0;
+let respawnQueue = [];
+
+function resizeCanvas() {
+  const rect = arenaWrap.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  viewW = Math.max(320, rect.width);
+  viewH = Math.max(240, rect.height);
+  canvas.width = Math.round(viewW * dpr);
+  canvas.height = Math.round(viewH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
 
 function createPlayer(id, name, color, q, r, dirIndex, isBot) {
   return {
@@ -68,7 +82,10 @@ function createPlayer(id, name, color, q, r, dirIndex, isBot) {
     color,
     q,
     r,
+    prevQ: q,
+    prevR: r,
     dirIndex,
+    renderAngle: HEX_DIRS[dirIndex].angle,
     trail: [],
     alive: true,
     isBot,
@@ -86,9 +103,22 @@ function seedTerritory(player, radius = 1) {
   }
 }
 
+function findSpawnCell(avoidPlayers) {
+  const candidates = BOARD.filter((c) => {
+    const distEdge = Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(-c.q - c.r));
+    if (distEdge > RADIUS - 3) return false;
+    return avoidPlayers.every(
+      (p) => !p.alive || Math.hypot(p.q - c.q, p.r - c.r) >= 5
+    );
+  });
+  if (candidates.length === 0) return { q: 0, r: 0 };
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
 function resetGame() {
   ownerMap = new Map();
   trailMap = new Map();
+  respawnQueue = [];
   stepAccumulator = 0;
   roundOver = false;
   desiredDirIndex = 0;
@@ -96,11 +126,11 @@ function resetGame() {
 
   players = [
     createPlayer(0, "You", "#38bdf8", -7, 4, 0, false),
-    createPlayer(1, "Bot A", "#f97316", 7, -4, 3, true),
-    createPlayer(2, "Bot B", "#a855f7", 0, -9, 5, true),
-    createPlayer(3, "Bot C", "#22c55e", 0, 9, 2, true),
-    createPlayer(4, "Bot D", "#eab308", -9, -2, 0, true),
-    createPlayer(5, "Bot E", "#ec4899", 9, 2, 3, true),
+    createPlayer(1, "Bot A", "#fb923c", 7, -4, 3, true),
+    createPlayer(2, "Bot B", "#c084fc", 0, -9, 5, true),
+    createPlayer(3, "Bot C", "#4ade80", 0, 9, 2, true),
+    createPlayer(4, "Bot D", "#facc15", -9, -2, 0, true),
+    createPlayer(5, "Bot E", "#f472b6", 9, 2, 3, true),
   ];
 
   for (const p of players) {
@@ -122,6 +152,10 @@ function eliminatePlayer(victim) {
   victim.trail = [];
   for (const [k, ownerId] of ownerMap.entries()) {
     if (ownerId === victim.id) ownerMap.delete(k);
+  }
+
+  if (victim.isBot && endlessToggle.checked) {
+    respawnQueue.push({ id: victim.id, timer: 3.5 });
   }
 }
 
@@ -177,12 +211,12 @@ function chooseBotDirection(bot) {
     if (!inBounds(nq, nr)) continue;
     const nk = keyOf(nq, nr);
     const hitsOwnTrail = trailMap.get(nk) === bot.id;
-    let score = hitsOwnTrail ? -200 : 0;
+    let score = hitsOwnTrail ? -220 : 0;
 
     const ownsCell = ownerMap.get(nk) === bot.id;
-    if (bot.trail.length >= 6 && ownsCell) score += 50;
+    if (bot.trail.length >= 6 && ownsCell) score += 55;
     if (bot.trail.length < 5 && !ownsCell) score += 12;
-    if (i === bot.dirIndex) score += 10;
+    if (i === bot.dirIndex) score += 12;
     score += Math.random() * 14;
     validDirs.push({ i, score });
   }
@@ -190,11 +224,40 @@ function chooseBotDirection(bot) {
   return validDirs.length ? validDirs[0].i : bot.dirIndex;
 }
 
+function processRespawns(dt) {
+  if (!endlessToggle.checked || respawnQueue.length === 0) return;
+  const remaining = [];
+  for (const entry of respawnQueue) {
+    entry.timer -= dt;
+    if (entry.timer <= 0) {
+      const bot = players[entry.id];
+      if (bot && !bot.alive) {
+        const spot = findSpawnCell(players);
+        bot.q = spot.q;
+        bot.r = spot.r;
+        bot.prevQ = spot.q;
+        bot.prevR = spot.r;
+        bot.dirIndex = Math.floor(Math.random() * HEX_DIRS.length);
+        bot.renderAngle = HEX_DIRS[bot.dirIndex].angle;
+        bot.trail = [];
+        bot.alive = true;
+        seedTerritory(bot, 1);
+      }
+    } else {
+      remaining.push(entry);
+    }
+  }
+  respawnQueue = remaining;
+}
+
 function stepSimulation() {
   if (roundOver) return;
 
   for (const p of players) {
     if (!p.alive) continue;
+    p.prevQ = p.q;
+    p.prevR = p.r;
+
     const dirIdx = p.isBot ? chooseBotDirection(p) : desiredDirIndex;
     const dir = HEX_DIRS[dirIdx];
     const nq = p.q + dir.q;
@@ -202,7 +265,7 @@ function stepSimulation() {
 
     if (!inBounds(nq, nr)) {
       if (p.isBot) {
-        p.dirIndex = (dirIdx + 1) % HEX_DIRS.length;
+        p.dirIndex = (dirIdx + 2) % HEX_DIRS.length;
       } else {
         eliminatePlayer(p);
       }
@@ -234,23 +297,20 @@ function stepSimulation() {
   }
 
   renderScoreboard();
-  const alivePlayers = players.filter((p) => p.alive);
   const human = players[0];
+  const aliveBots = players.slice(1).filter((p) => p.alive).length;
 
-  if (!human.alive || alivePlayers.length <= 1) {
+  if (!human.alive) {
     roundOver = true;
-    const counts = territoryCounts();
-    const humanPct = Math.round((counts[0] / BOARD.length) * 100);
-    if (human.alive && alivePlayers.length === 1) {
-      overlayTitleEl.textContent = "Region Dominated";
-      overlayTextEl.textContent = `You controlled ${humanPct}% of the hex arena.`;
-    } else {
-      const winner = alivePlayers[0];
-      overlayTitleEl.textContent = "Eliminated";
-      overlayTextEl.textContent = winner
-        ? `${winner.name} took the round. You finished with ${humanPct}% territory.`
-        : "Everyone fell out of bounds.";
-    }
+    const pct = Math.round((territoryCounts()[0] / BOARD.length) * 100);
+    overlayTitleEl.textContent = "Eliminated";
+    overlayTextEl.textContent = `You finished with ${pct}% territory (${aliveBots} bots still active).`;
+    overlayEl.classList.remove("hidden");
+  } else if (!endlessToggle.checked && aliveBots === 0) {
+    roundOver = true;
+    const pct = Math.round((territoryCounts()[0] / BOARD.length) * 100);
+    overlayTitleEl.textContent = "Region Dominated";
+    overlayTextEl.textContent = `You controlled ${pct}% of the hex arena.`;
     overlayEl.classList.remove("hidden");
   }
 }
@@ -295,57 +355,84 @@ function drawHex(cx, cy, radius, fill, stroke, lineWidth = 1) {
   }
 }
 
-function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+function shortestAngleDiff(from, to) {
+  let diff = (to - from + Math.PI) % (Math.PI * 2);
+  if (diff < 0) diff += Math.PI * 2;
+  return diff - Math.PI;
+}
+
+function draw(alpha) {
+  ctx.clearRect(0, 0, viewW, viewH);
 
   const focusPlayer = players[0]?.alive ? players[0] : players.find((p) => p.alive);
   if (focusPlayer) {
-    const target = hexToWorld(focusPlayer.q, focusPlayer.r);
-    camX += (target.x - camX) * 0.12;
-    camY += (target.y - camY) * 0.12;
+    const a = hexToWorld(focusPlayer.prevQ, focusPlayer.prevR);
+    const b = hexToWorld(focusPlayer.q, focusPlayer.r);
+    const targetX = a.x + (b.x - a.x) * alpha;
+    const targetY = a.y + (b.y - a.y) * alpha;
+    camX += (targetX - camX) * 0.18;
+    camY += (targetY - camY) * 0.18;
   }
 
-  const offsetX = canvas.width / 2 - camX;
-  const offsetY = canvas.height / 2 - camY;
+  const offsetX = viewW / 2 - camX;
+  const offsetY = viewH / 2 - camY;
 
   for (const cell of BOARD) {
     const world = hexToWorld(cell.q, cell.r);
     const sx = world.x + offsetX;
     const sy = world.y + offsetY;
-    if (sx < -HEX_SIZE * 2 || sx > canvas.width + HEX_SIZE * 2 || sy < -HEX_SIZE * 2 || sy > canvas.height + HEX_SIZE * 2) {
+    if (
+      sx < -HEX_SIZE * 2 ||
+      sx > viewW + HEX_SIZE * 2 ||
+      sy < -HEX_SIZE * 2 ||
+      sy > viewH + HEX_SIZE * 2
+    ) {
       continue;
     }
 
     const ownerId = ownerMap.get(cell.key);
     const trailId = trailMap.get(cell.key);
 
-    let fill = "#0f172a";
+    let fill = "#111c33";
+    let stroke = "#293b5f";
     if (ownerId !== undefined && players[ownerId]) {
-      fill = `${players[ownerId].color}55`;
+      fill = `${players[ownerId].color}78`;
+      stroke = players[ownerId].color;
     }
     if (trailId !== undefined && players[trailId]) {
-      fill = `${players[trailId].color}bb`;
+      fill = `${players[trailId].color}d9`;
+      stroke = "#f8fafc";
     }
-    drawHex(sx, sy, HEX_SIZE - 1.2, fill, "#334155", 1);
+    drawHex(sx, sy, HEX_SIZE - 1.4, fill, stroke, trailId !== undefined ? 1.6 : 1);
   }
 
   for (const p of players) {
     if (!p.alive) continue;
-    const world = hexToWorld(p.q, p.r);
-    const sx = world.x + offsetX;
-    const sy = world.y + offsetY;
+    const a = hexToWorld(p.prevQ, p.prevR);
+    const b = hexToWorld(p.q, p.r);
+    const wx = a.x + (b.x - a.x) * alpha;
+    const wy = a.y + (b.y - a.y) * alpha;
+    const sx = wx + offsetX;
+    const sy = wy + offsetY;
+
+    const targetAngle = HEX_DIRS[p.dirIndex].angle;
+    p.renderAngle += shortestAngleDiff(p.renderAngle, targetAngle) * 0.35;
 
     ctx.save();
     ctx.translate(sx, sy);
-    ctx.rotate(HEX_DIRS[p.dirIndex].angle);
+    ctx.rotate(p.renderAngle);
 
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.roundRect(-13, -9, 26, 18, 5);
+    ctx.roundRect(-16, -11, 32, 22, 6);
     ctx.fill();
 
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0f172a";
+    ctx.stroke();
+
     ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(7, -3, 6, 6);
+    ctx.fillRect(9, -4, 7, 8);
     ctx.restore();
   }
 }
@@ -355,13 +442,18 @@ function loop(timestamp) {
   const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
   lastTime = timestamp;
 
-  stepAccumulator += dt;
-  while (stepAccumulator >= STEP_INTERVAL) {
-    stepAccumulator -= STEP_INTERVAL;
-    stepSimulation();
+  processRespawns(dt);
+
+  if (!roundOver) {
+    stepAccumulator += dt;
+    while (stepAccumulator >= STEP_INTERVAL) {
+      stepAccumulator -= STEP_INTERVAL;
+      stepSimulation();
+    }
   }
 
-  draw();
+  const alpha = roundOver ? 1 : stepAccumulator / STEP_INTERVAL;
+  draw(alpha);
   requestAnimationFrame(loop);
 }
 
@@ -379,6 +471,7 @@ function steerTowardVector(vx, vy) {
   desiredDirIndex = bestIdx;
 }
 
+window.addEventListener("resize", resizeCanvas);
 window.addEventListener("keydown", (e) => {
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
     e.preventDefault();
@@ -394,5 +487,6 @@ window.addEventListener("keydown", (e) => {
 
 restartBtn.addEventListener("click", resetGame);
 
+resizeCanvas();
 resetGame();
 requestAnimationFrame(loop);

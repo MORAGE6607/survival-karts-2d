@@ -9,15 +9,19 @@
   <body>
     <main class="app">
       <header class="hud">
-        <div>
+        <div class="brand">
           <h1>Hex Territory Karts</h1>
-          <p class="subtitle">WASD / Arrows steer across hexes · Enclose regions to capture · Cut rival trails</p>
+          <span class="hint">WASD / Arrows to steer · Enclose hexes · Cut trails</span>
         </div>
         <div class="stats" id="scoreboard"></div>
+        <label class="toggle">
+          <input id="endless-toggle" type="checkbox" checked />
+          <span>Endless Respawn</span>
+        </label>
       </header>
 
-      <div class="arena-wrap">
-        <canvas id="game-canvas" width="820" height="620"></canvas>
+      <div class="arena-wrap" id="arena-wrap">
+        <canvas id="game-canvas"></canvas>
         <div id="overlay" class="overlay hidden" role="status">
           <h2 id="overlay-title">Round Over</h2>
           <p id="overlay-text"></p>
@@ -25,6 +29,7 @@
         </div>
       </div>
     </main>
+
     <script src="game.js"></script>
   </body>
 </html>

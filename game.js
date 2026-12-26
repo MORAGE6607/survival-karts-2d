@@ -92,27 +92,56 @@ function createPlayer(id, name, color, q, r, dirIndex, isBot) {
   };
 }
 
-function seedTerritory(player, radius = 1) {
+function starterHexKeys(q, r, radius = 1) {
+  const keys = [];
   for (const cell of BOARD) {
-    const dq = cell.q - player.q;
-    const dr = cell.r - player.r;
+    const dq = cell.q - q;
+    const dr = cell.r - r;
     const ds = -dq - dr;
     if (Math.max(Math.abs(dq), Math.abs(dr), Math.abs(ds)) <= radius) {
-      ownerMap.set(cell.key, player.id);
+      keys.push(cell.key);
+    }
+  }
+  return keys;
+}
+
+function seedTerritory(player, radius = 1, overwriteOwned = false) {
+  for (const k of starterHexKeys(player.q, player.r, radius)) {
+    if (overwriteOwned || !ownerMap.has(k)) {
+      ownerMap.set(k, player.id);
     }
   }
 }
 
 function findSpawnCell(avoidPlayers) {
-  const candidates = BOARD.filter((c) => {
-    const distEdge = Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(-c.q - c.r));
+  const isClear = (cell, requireUnowned, requireNoTrails, minDist) => {
+    const distEdge = Math.max(Math.abs(cell.q), Math.abs(cell.r), Math.abs(-cell.q - cell.r));
     if (distEdge > RADIUS - 3) return false;
-    return avoidPlayers.every(
-      (p) => !p.alive || Math.hypot(p.q - c.q, p.r - c.r) >= 5
+
+    const nearKart = avoidPlayers.some(
+      (p) => p.alive && Math.hypot(p.q - cell.q, p.r - cell.r) < minDist
     );
-  });
-  if (candidates.length === 0) return { q: 0, r: 0 };
-  return candidates[Math.floor(Math.random() * candidates.length)];
+    if (nearKart) return false;
+
+    const ring = starterHexKeys(cell.q, cell.r, 1);
+    if (requireNoTrails && ring.some((k) => trailMap.has(k))) return false;
+    if (requireUnowned && ring.some((k) => ownerMap.has(k))) return false;
+    return true;
+  };
+
+  const tiers = [
+    [true, true, 5],
+    [false, true, 4],
+    [false, false, 2],
+  ];
+
+  for (const [requireUnowned, requireNoTrails, minDist] of tiers) {
+    const candidates = BOARD.filter((c) => isClear(c, requireUnowned, requireNoTrails, minDist));
+    if (candidates.length > 0) {
+      return candidates[Math.floor(Math.random() * candidates.length)];
+    }
+  }
+  return { q: 0, r: 0 };
 }
 
 function resetGame() {
@@ -134,7 +163,7 @@ function resetGame() {
   ];
 
   for (const p of players) {
-    seedTerritory(p, 1);
+    seedTerritory(p, 1, true);
   }
 
   const startPos = hexToWorld(players[0].q, players[0].r);
@@ -240,7 +269,7 @@ function processRespawns(dt) {
         bot.renderAngle = HEX_DIRS[bot.dirIndex].angle;
         bot.trail = [];
         bot.alive = true;
-        seedTerritory(bot, 1);
+        seedTerritory(bot, 1, false);
       }
     } else {
       remaining.push(entry);

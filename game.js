@@ -7,11 +7,10 @@ const overlayTitleEl = document.getElementById("overlay-title");
 const overlayTextEl = document.getElementById("overlay-text");
 const restartBtn = document.getElementById("restart-btn");
 
-const RADIUS = 8;
-const HEX_SIZE = 25;
-const CENTER_X = canvas.width / 2;
-const CENTER_Y = canvas.height / 2;
-const STEP_INTERVAL = 0.145;
+// Bigger map + slower, easier-to-read movement
+const RADIUS = 16;
+const HEX_SIZE = 28;
+const STEP_INTERVAL = 0.26;
 
 const HEX_DIRS = [
   { q: 1, r: 0, angle: 0 },
@@ -26,19 +25,14 @@ function keyOf(q, r) {
   return `${q},${r}`;
 }
 
-function parseKey(key) {
-  const [q, r] = key.split(",").map(Number);
-  return { q, r };
-}
-
 function inBounds(q, r) {
   const s = -q - r;
   return Math.max(Math.abs(q), Math.abs(r), Math.abs(s)) <= RADIUS;
 }
 
-function hexToPixel(q, r) {
-  const x = CENTER_X + HEX_SIZE * Math.sqrt(3) * (q + r / 2);
-  const y = CENTER_Y + HEX_SIZE * 1.5 * r;
+function hexToWorld(q, r) {
+  const x = HEX_SIZE * Math.sqrt(3) * (q + r / 2);
+  const y = HEX_SIZE * 1.5 * r;
   return { x, y };
 }
 
@@ -57,13 +51,15 @@ function buildBoard() {
 const BOARD = buildBoard();
 const BOARD_KEYS = new Set(BOARD.map((c) => c.key));
 
-let ownerMap = new Map(); // key -> playerId
-let trailMap = new Map(); // key -> playerId
+let ownerMap = new Map();
+let trailMap = new Map();
 let players = [];
 let stepAccumulator = 0;
 let roundOver = false;
 let lastTime = 0;
 let desiredDirIndex = 0;
+let camX = 0;
+let camY = 0;
 
 function createPlayer(id, name, color, q, r, dirIndex, isBot) {
   return {
@@ -76,7 +72,6 @@ function createPlayer(id, name, color, q, r, dirIndex, isBot) {
     trail: [],
     alive: true,
     isBot,
-    aiHoldSteps: 0,
   };
 }
 
@@ -100,15 +95,21 @@ function resetGame() {
   overlayEl.classList.add("hidden");
 
   players = [
-    createPlayer(0, "You", "#38bdf8", -4, 2, 0, false),
-    createPlayer(1, "Bot A", "#f97316", 4, -2, 3, true),
-    createPlayer(2, "Bot B", "#a855f7", 0, -5, 5, true),
-    createPlayer(3, "Bot C", "#22c55e", 0, 5, 2, true),
+    createPlayer(0, "You", "#38bdf8", -7, 4, 0, false),
+    createPlayer(1, "Bot A", "#f97316", 7, -4, 3, true),
+    createPlayer(2, "Bot B", "#a855f7", 0, -9, 5, true),
+    createPlayer(3, "Bot C", "#22c55e", 0, 9, 2, true),
+    createPlayer(4, "Bot D", "#eab308", -9, -2, 0, true),
+    createPlayer(5, "Bot E", "#ec4899", 9, 2, 3, true),
   ];
 
   for (const p of players) {
     seedTerritory(p, 1);
   }
+
+  const startPos = hexToWorld(players[0].q, players[0].r);
+  camX = startPos.x;
+  camY = startPos.y;
   renderScoreboard();
 }
 
@@ -136,7 +137,6 @@ function captureEnclosedRegion(player) {
     if (ownerId === player.id) blocked.add(k);
   }
 
-  // BFS from all edge/border hexes not owned by player
   const outside = new Set();
   const queue = [];
 
@@ -161,7 +161,6 @@ function captureEnclosedRegion(player) {
     }
   }
 
-  // Any unvisited hex inside the enclosed pocket becomes player's territory (stealing rival hexes)
   for (const cell of BOARD) {
     if (!blocked.has(cell.key) && !outside.has(cell.key)) {
       ownerMap.set(cell.key, player.id);
@@ -180,12 +179,9 @@ function chooseBotDirection(bot) {
     const hitsOwnTrail = trailMap.get(nk) === bot.id;
     let score = hitsOwnTrail ? -200 : 0;
 
-    // Prefer returning home once trail gets long
     const ownsCell = ownerMap.get(nk) === bot.id;
-    if (bot.trail.length >= 5 && ownsCell) score += 45;
-    if (bot.trail.length < 4 && !ownsCell) score += 12;
-
-    // Slight bias to keep current heading for smoother loops
+    if (bot.trail.length >= 6 && ownsCell) score += 50;
+    if (bot.trail.length < 5 && !ownsCell) score += 12;
     if (i === bot.dirIndex) score += 10;
     score += Math.random() * 14;
     validDirs.push({ i, score });
@@ -218,7 +214,6 @@ function stepSimulation() {
     p.r = nr;
     const nk = keyOf(nq, nr);
 
-    // Check trail collisions first
     const trailOwnerId = trailMap.get(nk);
     if (trailOwnerId !== undefined) {
       const target = players[trailOwnerId];
@@ -232,11 +227,9 @@ function stepSimulation() {
       if (p.trail.length > 0) {
         captureEnclosedRegion(p);
       }
-    } else {
-      if (!p.trail.includes(nk)) {
-        p.trail.push(nk);
-        trailMap.set(nk, p.id);
-      }
+    } else if (!p.trail.includes(nk)) {
+      p.trail.push(nk);
+      trailMap.set(nk, p.id);
     }
   }
 
@@ -281,7 +274,7 @@ function renderScoreboard() {
     .join("");
 }
 
-function drawHex(cx, cy, radius, fill, stroke, lineWidth = 1.2) {
+function drawHex(cx, cy, radius, fill, stroke, lineWidth = 1) {
   ctx.beginPath();
   for (let i = 0; i < 6; i++) {
     const angle = (Math.PI / 180) * (60 * i - 30);
@@ -305,8 +298,24 @@ function drawHex(cx, cy, radius, fill, stroke, lineWidth = 1.2) {
 function draw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+  const focusPlayer = players[0]?.alive ? players[0] : players.find((p) => p.alive);
+  if (focusPlayer) {
+    const target = hexToWorld(focusPlayer.q, focusPlayer.r);
+    camX += (target.x - camX) * 0.12;
+    camY += (target.y - camY) * 0.12;
+  }
+
+  const offsetX = canvas.width / 2 - camX;
+  const offsetY = canvas.height / 2 - camY;
+
   for (const cell of BOARD) {
-    const { x, y } = hexToPixel(cell.q, cell.r);
+    const world = hexToWorld(cell.q, cell.r);
+    const sx = world.x + offsetX;
+    const sy = world.y + offsetY;
+    if (sx < -HEX_SIZE * 2 || sx > canvas.width + HEX_SIZE * 2 || sy < -HEX_SIZE * 2 || sy > canvas.height + HEX_SIZE * 2) {
+      continue;
+    }
+
     const ownerId = ownerMap.get(cell.key);
     const trailId = trailMap.get(cell.key);
 
@@ -317,23 +326,26 @@ function draw() {
     if (trailId !== undefined && players[trailId]) {
       fill = `${players[trailId].color}bb`;
     }
-    drawHex(x, y, HEX_SIZE - 1.2, fill, "#334155", 1);
+    drawHex(sx, sy, HEX_SIZE - 1.2, fill, "#334155", 1);
   }
 
   for (const p of players) {
     if (!p.alive) continue;
-    const { x, y } = hexToPixel(p.q, p.r);
+    const world = hexToWorld(p.q, p.r);
+    const sx = world.x + offsetX;
+    const sy = world.y + offsetY;
+
     ctx.save();
-    ctx.translate(x, y);
+    ctx.translate(sx, sy);
     ctx.rotate(HEX_DIRS[p.dirIndex].angle);
 
     ctx.fillStyle = p.color;
     ctx.beginPath();
-    ctx.roundRect(-12, -8, 24, 16, 5);
+    ctx.roundRect(-13, -9, 26, 18, 5);
     ctx.fill();
 
     ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(6, -3, 6, 6);
+    ctx.fillRect(7, -3, 6, 6);
     ctx.restore();
   }
 }

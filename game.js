@@ -210,8 +210,7 @@ function chooseBotDirection(bot) {
     const nr = bot.r + d.r;
     if (!inBounds(nq, nr)) continue;
     const nk = keyOf(nq, nr);
-    const hitsOwnTrail = trailMap.get(nk) === bot.id;
-    let score = hitsOwnTrail ? -220 : 0;
+    let score = 0;
 
     const ownsCell = ownerMap.get(nk) === bot.id;
     if (bot.trail.length >= 6 && ownsCell) score += 55;
@@ -250,6 +249,43 @@ function processRespawns(dt) {
   respawnQueue = remaining;
 }
 
+function isFacing(attacker, target) {
+  const dir = HEX_DIRS[attacker.dirIndex];
+  return attacker.prevQ + dir.q === target.q && attacker.prevR + dir.r === target.r;
+}
+
+function resolveHeadCollisions() {
+  const alive = players.filter((p) => p.alive);
+  const toEliminate = new Set();
+
+  for (let i = 0; i < alive.length; i++) {
+    for (let j = i + 1; j < alive.length; j++) {
+      const a = alive[i];
+      const b = alive[j];
+      if (a.q !== b.q || a.r !== b.r) continue;
+
+      const aHitsB = isFacing(a, b);
+      const bHitsA = isFacing(b, a);
+
+      if (aHitsB && !bHitsA) {
+        toEliminate.add(b.id);
+      } else if (bHitsA && !aHitsB) {
+        toEliminate.add(a.id);
+      } else {
+        toEliminate.add(a.id);
+        toEliminate.add(b.id);
+      }
+    }
+  }
+
+  for (const id of toEliminate) {
+    const victim = players[id];
+    if (victim && victim.alive) {
+      eliminatePlayer(victim);
+    }
+  }
+}
+
 function stepSimulation() {
   if (roundOver) return;
 
@@ -263,12 +299,9 @@ function stepSimulation() {
     const nq = p.q + dir.q;
     const nr = p.r + dir.r;
 
+    // Bounce/turn inside the border instead of dying
     if (!inBounds(nq, nr)) {
-      if (p.isBot) {
-        p.dirIndex = (dirIdx + 2) % HEX_DIRS.length;
-      } else {
-        eliminatePlayer(p);
-      }
+      p.dirIndex = (dirIdx + 3) % HEX_DIRS.length;
       continue;
     }
 
@@ -277,12 +310,15 @@ function stepSimulation() {
     p.r = nr;
     const nk = keyOf(nq, nr);
 
+    // Crossing a rival's trail cuts their trail, never eliminates them
     const trailOwnerId = trailMap.get(nk);
-    if (trailOwnerId !== undefined) {
-      const target = players[trailOwnerId];
-      if (target && target.alive) {
-        eliminatePlayer(target);
-        if (target.id === p.id) continue;
+    if (trailOwnerId !== undefined && trailOwnerId !== p.id) {
+      const rival = players[trailOwnerId];
+      if (rival) {
+        rival.trail = rival.trail.filter((k) => {
+          if (trailMap.get(k) === rival.id) trailMap.delete(k);
+          return false;
+        });
       }
     }
 
@@ -296,6 +332,9 @@ function stepSimulation() {
     }
   }
 
+  // Only rival head-on hits can eliminate a player
+  resolveHeadCollisions();
+
   renderScoreboard();
   const human = players[0];
   const aliveBots = players.slice(1).filter((p) => p.alive).length;
@@ -303,8 +342,8 @@ function stepSimulation() {
   if (!human.alive) {
     roundOver = true;
     const pct = Math.round((territoryCounts()[0] / BOARD.length) * 100);
-    overlayTitleEl.textContent = "Eliminated";
-    overlayTextEl.textContent = `You finished with ${pct}% territory (${aliveBots} bots still active).`;
+    overlayTitleEl.textContent = "Head-On Knockout";
+    overlayTextEl.textContent = `A rival hit you head-on. You finished with ${pct}% territory.`;
     overlayEl.classList.remove("hidden");
   } else if (!endlessToggle.checked && aliveBots === 0) {
     roundOver = true;
